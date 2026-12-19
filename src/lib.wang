@@ -187,3 +187,43 @@ pub fn Render(r: Registry) -> string {
     }
     return out;
 }
+
+pub fn CounterInc(r: Registry, name: string, help: string, labels: Map<string, string>) -> void {
+    CounterAdd(r, name, help, labels, 1.0);
+}
+
+fn StatusResponse(code: int64, reason: string, body: string, head_only: bool, extra: string) -> string {
+    let crlf: string = Crypto.HexDecode("0d0a");
+    var out: string = "HTTP/1.1 " + "{code}" + " " + reason + crlf;
+    out += "Content-Type: text/plain; version=0.0.4; charset=utf-8" + crlf;
+    out += extra;
+    out += "Content-Length: " + "{body.AsBytes().Len()}" + crlf;
+    out += "Connection: close" + crlf + crlf;
+    if (!head_only) { out += body; }
+    return out;
+}
+
+// Minimal HTTP/1.1 scrape endpoint: GET/HEAD /metrics -> 200 exposition,
+// other paths -> 404, other methods -> 405 with Allow: GET, HEAD.
+pub fn HandleScrape(raw_request: string, r: Registry) -> string {
+    let crlf: string = Crypto.HexDecode("0d0a");
+    let cut: int64 = raw_request.IndexOf(crlf);
+    var line: string = raw_request;
+    if (cut >= 0) { line = raw_request.Substr(0, cut as int32); }
+    let parts = line.Split(" ");
+    if (parts.Len() < 2) {
+        return StatusResponse(400, "Bad Request", "bad request\n", false, "");
+    }
+    let method: string = parts.Get(0);
+    var target: string = parts.Get(1);
+    let q: int64 = target.IndexOf("?");
+    if (q >= 0) { target = target.Substr(0, q as int32); }
+    let head_only: bool = method == "HEAD";
+    if (method != "GET" && method != "HEAD") {
+        return StatusResponse(405, "Method Not Allowed", "method not allowed\n", false, "Allow: GET, HEAD" + crlf);
+    }
+    if (target != "/metrics") {
+        return StatusResponse(404, "Not Found", "not found\n", head_only, "");
+    }
+    return StatusResponse(200, "OK", Render(r), head_only, "");
+}
