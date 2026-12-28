@@ -81,3 +81,97 @@ fn scrape_handler_serves_metrics_and_rejects_other_requests() {
     Assert(post.Contains("Allow: GET, HEAD\r\n"));
     Assert(prom.HandleScrape("garbage", r).StartsWith("HTTP/1.1 400 Bad Request\r\n"));
 }
+
+@Test
+fn LabelIdentityIsUnambiguousAndSnapshotted() {
+    var registry = prom.NewRegistry();
+    var one: Map<string, string> = Map.New();
+    var two: Map<string, string> = Map.New();
+    one.Set("a", "x,b=y");
+    two.Set("a", "x");
+    two.Set("b", "y");
+    prom.GaugeSet(registry, "thing", "Thing", one, 1.0);
+    prom.GaugeSet(registry, "thing", "Thing", two, 2.0);
+    one.Set("a", "changed");
+    var rendered = prom.Render(registry);
+    Assert(rendered.Contains(r#"thing{a="x,b=y"} 1"#));
+    Assert(rendered.Contains(r#"thing{a="x",b="y"} 2"#));
+    Assert(!rendered.Contains("changed"));
+}
+
+@Test
+fn FamilyAndHistogramContracts() {
+    var registry = prom.NewRegistry();
+    var labels: Map<string, string> = Map.New();
+    var buckets: List<float64> = List.New();
+    buckets.Push(1.0);
+    buckets.Push(2.0);
+    prom.HistogramObserve(registry, "latency", "Latency", labels, buckets, 1.0);
+    var changed: List<float64> = List.New();
+    changed.Push(0.5);
+    prom.HistogramObserve(registry, "latency", "Latency", labels, changed, 0.1);
+    prom.GaugeSet(registry, "latency", "Latency", labels, 99.0);
+    prom.GaugeSet(registry, "latency_count", "Collision", labels, 99.0);
+    prom.GaugeSet(registry, "bad name", "Invalid", labels, 1.0);
+    var bad: Map<string, string> = Map.New();
+    bad.Set("le", "collision");
+    prom.HistogramObserve(registry, "bad_histogram", "Invalid", bad, buckets, 1.0);
+    var text = prom.Render(registry);
+    Assert(text.Contains("latency_count 1\n"));
+    Assert(!text.Contains("# TYPE latency_count"));
+    Assert(!text.Contains("bad name"));
+    Assert(!text.Contains("bad_histogram"));
+}
+
+@Test
+fn HelpEscapesControlLines() {
+    var registry = prom.NewRegistry();
+    prom.GaugeSet(registry, "health", "one\\two\nline", Map.New(), 1.0);
+    var text = prom.Render(registry);
+    Assert(text.Contains("# HELP health one\\\\two\\nline\n"));
+    Assert(!text.Contains("\nline\n"));
+}
+
+@Test
+fn RefusesConflictsAtomically() {
+    var registry = prom.NewRegistry();
+    var labels: Map<string, string> = Map.New();
+    Assert(prom.GaugeSet(registry, "request_count", "Count", labels, 1.0));
+    var buckets: List<float64> = List.New();
+    buckets.Push(1.0);
+    Assert(!prom.HistogramObserve(registry, "request", "Requests", labels, buckets, 1.0));
+    Assert(!prom.GaugeSet(registry, "request_count", "Changed help", labels, 2.0));
+    Assert(!prom.CounterAdd(registry, "request_count", "Count", labels, 5.0));
+    Assert(!prom.CounterAdd(registry, "negative", "Negative", labels, -1.0));
+    Assert(!prom.GaugeSet(registry, "bad\nname", "Bad", labels, 1.0));
+    labels.Set("__reserved", "x");
+    Assert(!prom.GaugeSet(registry, "reserved", "Reserved", labels, 1.0));
+    var text = prom.Render(registry);
+    Assert(text.Contains("request_count 1"));
+    Assert(!text.Contains("Changed help"));
+    Assert(!text.Contains("# TYPE request histogram"));
+    Assert(!text.Contains("negative"));
+}
+
+@Test
+fn RefusesInvalidBucketOrderAndFamilyChange() {
+    var registry = prom.NewRegistry();
+    var labels: Map<string, string> = Map.New();
+    var otherLabels: Map<string, string> = Map.New();
+    otherLabels.Set("worker", "two");
+    var invalid: List<float64> = List.New();
+    invalid.Push(2.0);
+    invalid.Push(1.0);
+    Assert(!prom.HistogramObserve(registry, "invalid", "Invalid", labels, invalid, 0.0));
+    var buckets: List<float64> = List.New();
+    buckets.Push(1.0);
+    buckets.Push(2.0);
+    Assert(prom.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
+    buckets.Push(3.0);
+    Assert(!prom.HistogramObserve(registry, "hist", "Hist", otherLabels, buckets, 0.5));
+    Assert(!prom.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
+    var text = prom.Render(registry);
+    Assert(text.Contains("hist_count 1"));
+    Assert(!text.Contains("worker"));
+    Assert(!text.Contains("invalid"));
+}

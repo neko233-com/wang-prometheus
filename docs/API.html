@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wang-prometheus API</title></head><body><h1>wang-prometheus API / 接口</h1>
+<article id="NewRegistry"><h2><code>pub fn NewRegistry() -&gt; Registry</code></h2><p lang="en">Create an empty metrics registry.</p><p lang="zh">创建空指标注册表。</p></article>
+<article id="CounterAdd"><h2><code>pub fn CounterAdd(r: Registry, name: string, help: string, labels: Map&lt;string, string&gt;, delta: float64) -&gt; bool</code></h2><p lang="en">Add a finite nonnegative delta, or reject without mutation.</p><p lang="zh">累加有限非负增量，非法时拒绝且不修改数据。</p></article>
+<article id="GaugeSet"><h2><code>pub fn GaugeSet(r: Registry, name: string, help: string, labels: Map&lt;string, string&gt;, value: float64) -&gt; bool</code></h2><p lang="en">Set a gauge sample with validated family metadata.</p><p lang="zh">按校验后的指标族元数据设置 Gauge 值。</p></article>
+<article id="HistogramObserve"><h2><code>pub fn HistogramObserve(r: Registry, name: string, help: string, labels: Map&lt;string, string&gt;, buckets: List&lt;float64&gt;, value: float64) -&gt; bool</code></h2><p lang="en">Record a finite observation with ordered, consistent bucket boundaries.</p><p lang="zh">按严格升序且一致的分桶边界记录有限观测值。</p></article>
+<article id="Render"><h2><code>pub fn Render(r: Registry) -&gt; string</code></h2><p lang="en">Render sorted escaped Prometheus text exposition.</p><p lang="zh">输出排序且转义后的 Prometheus 文本。</p></article>
+<article id="CounterInc"><h2><code>pub fn CounterInc(r: Registry, name: string, help: string, labels: Map&lt;string, string&gt;) -&gt; bool</code></h2><p lang="en">Increment a counter by one or return false on refusal.</p><p lang="zh">计数器加一，非法时返回 false。</p></article>
+<article id="HandleScrape"><h2><code>pub fn HandleScrape(raw_request: string, r: Registry) -&gt; string</code></h2><p lang="en">Render GET or HEAD metrics response without performing any socket I/O.</p><p lang="zh">纯函数生成 GET 或 HEAD 指标响应，不执行网络 I/O。</p></article>
+</body></html>
