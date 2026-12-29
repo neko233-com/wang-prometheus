@@ -10,10 +10,57 @@ pub class Series {
     BucketCounts: List<int64>;
     Sum: float64;
     Count: int64;
+
+    fn Observe(value: float64) -> bool {
+        var next = self.Sum + value;
+        if (!Finite(next) || self.Count == 9223372036854775807) { return false; }
+        for i in 0..self.Buckets.Len() {
+            if (value <= self.Buckets.Get(i)) { self.BucketCounts.Set(i, self.BucketCounts.Get(i) + 1); }
+        }
+        self.Sum = next;
+        self.Count += 1;
+        return true;
+    }
 }
 
 pub class Registry {
     Items: List<Series>;
+
+    fn CounterAdd(name: string, help: string, labels: Map<string, string>, delta: float64) -> bool {
+        if (!Finite(delta) || delta < 0.0 || !RegistrationAllowed(self, name, help, labels, "counter", List.New())) { return false; }
+        var index = Find(self, name, labels);
+        if (index >= 0) {
+            var series = self.Items.Get(index as int32);
+            var next = series.Value + delta;
+            if (!Finite(next)) { return false; }
+            series.Value = next;
+            return true;
+        }
+        self.Items.Push(new Series { Name: name, Help: help, Kind: "counter", Labels: CopyLabels(labels), Value: delta, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
+        return true;
+    }
+
+    fn GaugeSet(name: string, help: string, labels: Map<string, string>, value: float64) -> bool {
+        if (!RegistrationAllowed(self, name, help, labels, "gauge", List.New())) { return false; }
+        var index = Find(self, name, labels);
+        if (index >= 0) {
+            self.Items.Get(index as int32).Value = value;
+            return true;
+        }
+        self.Items.Push(new Series { Name: name, Help: help, Kind: "gauge", Labels: CopyLabels(labels), Value: value, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
+        return true;
+    }
+
+    fn HistogramObserve(name: string, help: string, labels: Map<string, string>, buckets: List<float64>, value: float64) -> bool {
+        if (!Finite(value) || !RegistrationAllowed(self, name, help, labels, "histogram", buckets)) { return false; }
+        var index = Find(self, name, labels);
+        if (index >= 0) { return self.Items.Get(index as int32).Observe(value); }
+        var series = new Series { Name: name, Help: help, Kind: "histogram", Labels: CopyLabels(labels), Value: 0.0, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 };
+        for b in 0..buckets.Len() { series.Buckets.Push(buckets.Get(b)); series.BucketCounts.Push(0); }
+        if (!series.Observe(value)) { return false; }
+        self.Items.Push(series);
+        return true;
+    }
 }
 
 // @api Create an empty metrics registry. | 创建空指标注册表。
@@ -119,49 +166,17 @@ fn Find(r: Registry, name: string, labels: Map<string, string>) -> int64 {
 // Mutators return false for invalid/conflicting input and leave registry unchanged.
 // @api Add a finite nonnegative delta, or reject without mutation. | 累加有限非负增量，非法时拒绝且不修改数据。
 pub fn CounterAdd(r: Registry, name: string, help: string, labels: Map<string, string>, delta: float64) -> bool {
-    if (!Finite(delta) || delta < 0.0 || !RegistrationAllowed(r, name, help, labels, "counter", List.New())) { return false; }
-    var index = Find(r, name, labels);
-    if (index >= 0) {
-        var series = r.Items.Get(index as int32);
-        var next = series.Value + delta;
-        if (!Finite(next)) { return false; }
-        series.Value = next;
-        return true;
-    }
-    r.Items.Push(new Series { Name: name, Help: help, Kind: "counter", Labels: CopyLabels(labels), Value: delta, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
-    return true;
+    return r.CounterAdd(name,help,labels,delta);
 }
 
 // @api Set a gauge sample with validated family metadata. | 按校验后的指标族元数据设置 Gauge 值。
 pub fn GaugeSet(r: Registry, name: string, help: string, labels: Map<string, string>, value: float64) -> bool {
-    if (!RegistrationAllowed(r, name, help, labels, "gauge", List.New())) { return false; }
-    var index = Find(r, name, labels);
-    if (index >= 0) {
-        r.Items.Get(index as int32).Value = value;
-        return true;
-    }
-    r.Items.Push(new Series { Name: name, Help: help, Kind: "gauge", Labels: CopyLabels(labels), Value: value, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
-    return true;
+    return r.GaugeSet(name,help,labels,value);
 }
 
 // @api Record a finite observation with ordered, consistent bucket boundaries. | 按严格升序且一致的分桶边界记录有限观测值。
 pub fn HistogramObserve(r: Registry, name: string, help: string, labels: Map<string, string>, buckets: List<float64>, value: float64) -> bool {
-    if (!Finite(value) || !RegistrationAllowed(r, name, help, labels, "histogram", buckets)) { return false; }
-    var index = Find(r, name, labels);
-    var series = new Series { Name: name, Help: help, Kind: "histogram", Labels: CopyLabels(labels), Value: 0.0, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 };
-    if (index >= 0) { series = r.Items.Get(index as int32); }
-    else {
-        for b in 0..buckets.Len() { series.Buckets.Push(buckets.Get(b)); series.BucketCounts.Push(0); }
-    }
-    var next = series.Sum + value;
-    if (!Finite(next) || series.Count == 9223372036854775807) { return false; }
-    for i in 0..series.Buckets.Len() {
-        if (value <= series.Buckets.Get(i)) { series.BucketCounts.Set(i, series.BucketCounts.Get(i) + 1); }
-    }
-    series.Sum = next;
-    series.Count += 1;
-    if (index < 0) { r.Items.Push(series); }
-    return true;
+    return r.HistogramObserve(name,help,labels,buckets,value);
 }
 
 fn EscapeLabel(v: string) -> string {
@@ -219,24 +234,24 @@ fn NameLower(a: Series, b: Series) -> bool {
 
 // @api Render sorted escaped Prometheus text exposition. | 输出排序且转义后的 Prometheus 文本。
 pub fn Render(r: Registry) -> string {
-    const sorted: List<Series> = List.New();
+    const sorted: List<int32> = List.New();
     var i: int64 = 0;
     while (i < r.Items.Len()) {
         const s: Series = r.Items.Get(i as int32);
         var j: int64 = 0;
         var placed: bool = false;
         while (j < sorted.Len()) {
-            if (NameLower(s, sorted.Get(j as int32))) { sorted.Insert(j as int32, s); placed = true; break; }
+            if (NameLower(s, r.Items.Get(sorted.Get(j as int32)))) { sorted.Insert(j as int32, i as int32); placed = true; break; }
             j += 1;
         }
-        if (!placed) { sorted.Push(s); }
+        if (!placed) { sorted.Push(i as int32); }
         i += 1;
     }
     var out: string = "";
     var last_name: string = "";
     i = 0;
     while (i < sorted.Len()) {
-        const s: Series = sorted.Get(i as int32);
+        const s: Series = r.Items.Get(sorted.Get(i as int32));
         if (s.Name != last_name) {
             out += "# HELP " + s.Name + " " + EscapeHelp(s.Help) + Crypto.HexDecode("0a");
             out += "# TYPE " + s.Name + " " + s.Kind + Crypto.HexDecode("0a");

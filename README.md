@@ -26,3 +26,5 @@ Wang 1.0.9 macOS arm64: 11 VM and 11 native tests verified. HTML generated from 
 2026-12-29: canonical Wang `const` declaration migration. Current Mac arm64
 compiler passed strict VM/native targeted suites 11/11 each. This receipt
 does not add production transport, TLS or cross-platform guarantees.
+
+Strict ownership follow-up: registry and series own sample mutation; existing histogram updates allocate no replacement series, and render ordering uses integer indexes rather than borrowed Series objects. Strict package and consumer checks, 11 VM/native cases each pass. No real scrape server deployment.
