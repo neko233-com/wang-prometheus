@@ -21,3 +21,6 @@ wang run tools/GenerateApi.wang
 ```
 
 Wang 1.0.9 macOS arm64 实测 VM 11/11、Native 11/11，7 个公开函数的 API 从双语源码注释自动生成 HTML，重复生成一致。
+
+
+2026-12-29：旧声明迁移到 `const`；当前 Mac arm64 编译器严格 VM/native 各 11/11。

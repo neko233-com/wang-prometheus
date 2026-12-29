@@ -177,11 +177,11 @@ fn EscapeHelp(value: string) -> string {
 
 fn LabelsText(labels: Map<string, string>) -> string {
     if (labels.Len() == 0) { return ""; }
-    let keys: List<string> = List.New();
-    let raw = labels.Keys();
+    const keys: List<string> = List.New();
+    const raw = labels.Keys();
     var i: int64 = 0;
     while (i < raw.Len()) {
-        let k: string = raw.Get(i as int32);
+        const k: string = raw.Get(i as int32);
         var j: int64 = 0;
         var placed: bool = false;
         while (j < keys.Len()) {
@@ -195,7 +195,7 @@ fn LabelsText(labels: Map<string, string>) -> string {
     i = 0;
     while (i < keys.Len()) {
         if (i > 0) { out += ","; }
-        let k: string = keys.Get(i as int32);
+        const k: string = keys.Get(i as int32);
         out += k + "=\"" + EscapeLabel(labels.Get(k)) + "\"";
         i += 1;
     }
@@ -204,8 +204,8 @@ fn LabelsText(labels: Map<string, string>) -> string {
 }
 
 fn LabelSetWith(labels: Map<string, string>, extra_key: string, extra_value: string) -> Map<string, string> {
-    let m: Map<string, string> = Map.New();
-    let raw = labels.Keys();
+    const m: Map<string, string> = Map.New();
+    const raw = labels.Keys();
     var i: int64 = 0;
     while (i < raw.Len()) { m.Set(raw.Get(i as int32), labels.Get(raw.Get(i as int32))); i += 1; }
     m.Set(extra_key, extra_value);
@@ -219,10 +219,10 @@ fn NameLower(a: Series, b: Series) -> bool {
 
 // @api Render sorted escaped Prometheus text exposition. | 输出排序且转义后的 Prometheus 文本。
 pub fn Render(r: Registry) -> string {
-    let sorted: List<Series> = List.New();
+    const sorted: List<Series> = List.New();
     var i: int64 = 0;
     while (i < r.Items.Len()) {
-        let s: Series = r.Items.Get(i as int32);
+        const s: Series = r.Items.Get(i as int32);
         var j: int64 = 0;
         var placed: bool = false;
         while (j < sorted.Len()) {
@@ -236,7 +236,7 @@ pub fn Render(r: Registry) -> string {
     var last_name: string = "";
     i = 0;
     while (i < sorted.Len()) {
-        let s: Series = sorted.Get(i as int32);
+        const s: Series = sorted.Get(i as int32);
         if (s.Name != last_name) {
             out += "# HELP " + s.Name + " " + EscapeHelp(s.Help) + Crypto.HexDecode("0a");
             out += "# TYPE " + s.Name + " " + s.Kind + Crypto.HexDecode("0a");
@@ -245,11 +245,11 @@ pub fn Render(r: Registry) -> string {
         if (s.Kind == "histogram") {
             var b: int64 = 0;
             while (b < s.Buckets.Len()) {
-                let bm: Map<string, string> = LabelSetWith(s.Labels, "le", FloatText(s.Buckets.Get(b as int32)));
+                const bm: Map<string, string> = LabelSetWith(s.Labels, "le", FloatText(s.Buckets.Get(b as int32)));
                 out += s.Name + "_bucket" + LabelsText(bm) + " " + "{s.BucketCounts.Get(b as int32)}" + Crypto.HexDecode("0a");
                 b += 1;
             }
-            let im: Map<string, string> = LabelSetWith(s.Labels, "le", "+Inf");
+            const im: Map<string, string> = LabelSetWith(s.Labels, "le", "+Inf");
             out += s.Name + "_bucket" + LabelsText(im) + " " + "{s.Count}" + Crypto.HexDecode("0a");
             out += s.Name + "_sum" + LabelsText(s.Labels) + " " + FloatText(s.Sum) + Crypto.HexDecode("0a");
             out += s.Name + "_count" + LabelsText(s.Labels) + " " + "{s.Count}" + Crypto.HexDecode("0a");
@@ -267,7 +267,7 @@ pub fn CounterInc(r: Registry, name: string, help: string, labels: Map<string, s
 }
 
 fn StatusResponse(code: int64, reason: string, body: string, head_only: bool, extra: string) -> string {
-    let crlf: string = Crypto.HexDecode("0d0a");
+    const crlf: string = Crypto.HexDecode("0d0a");
     var out: string = "HTTP/1.1 " + "{code}" + " " + reason + crlf;
     out += "Content-Type: text/plain; version=0.0.4; charset=utf-8" + crlf;
     out += extra;
@@ -281,19 +281,19 @@ fn StatusResponse(code: int64, reason: string, body: string, head_only: bool, ex
 // other paths -> 404, other methods -> 405 with Allow: GET, HEAD.
 // @api Render GET or HEAD metrics response without performing any socket I/O. | 纯函数生成 GET 或 HEAD 指标响应，不执行网络 I/O。
 pub fn HandleScrape(raw_request: string, r: Registry) -> string {
-    let crlf: string = Crypto.HexDecode("0d0a");
-    let cut: int64 = raw_request.IndexOf(crlf);
+    const crlf: string = Crypto.HexDecode("0d0a");
+    const cut: int64 = raw_request.IndexOf(crlf);
     var line: string = raw_request;
     if (cut >= 0) { line = raw_request.Substr(0, cut as int32); }
-    let parts = line.Split(" ");
+    const parts = line.Split(" ");
     if (parts.Len() < 2) {
         return StatusResponse(400, "Bad Request", "bad request\n", false, "");
     }
-    let method: string = parts.Get(0);
+    const method: string = parts.Get(0);
     var target: string = parts.Get(1);
-    let q: int64 = target.IndexOf("?");
+    const q: int64 = target.IndexOf("?");
     if (q >= 0) { target = target.Substr(0, q as int32); }
-    let head_only: bool = method == "HEAD";
+    const head_only: bool = method == "HEAD";
     if (method != "GET" && method != "HEAD") {
         return StatusResponse(405, "Method Not Allowed", "method not allowed\n", false, "Allow: GET, HEAD" + crlf);
     }
