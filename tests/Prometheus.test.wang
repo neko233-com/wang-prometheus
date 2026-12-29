@@ -175,3 +175,95 @@ fn RefusesInvalidBucketOrderAndFamilyChange() {
     Assert(!text.Contains("worker"));
     Assert(!text.Contains("invalid"));
 }
+
+@Test
+fn BoundedCardinalityAdmissionIsAtomicAndExistingSeriesCanUpdate() {
+    const opened=prom.NewBoundedRegistry(2,3,65536,65536); Assert(opened.Ok);
+    const r=opened.Value;
+    const a:Map<string,string> = Map.New(); a.Set("worker","a");
+    const b:Map<string,string> = Map.New(); b.Set("worker","b");
+    const c:Map<string,string> = Map.New(); c.Set("worker","c");
+    Assert(prom.CounterInc(r,"events_total","Events",a));
+    Assert(prom.CounterInc(r,"events_total","Events",b));
+    Assert(prom.GaugeSet(r,"health","Health",Map.New(),1.0));
+    AssertEq(prom.FamilyCount(r),2); AssertEq(prom.SeriesCount(r),3);
+    const used=prom.MetadataBytes(r); const before=prom.Render(r);
+    Assert(!prom.CounterInc(r,"events_total","Events",c));
+    Assert(!prom.GaugeSet(r,"other","Other",Map.New(),1.0));
+    Assert(!prom.GaugeSet(r,"health","Changed",Map.New(),1.0));
+    AssertEq(prom.Render(r),before); AssertEq(prom.MetadataBytes(r),used);
+    Assert(prom.CounterAdd(r,"events_total","Events",a,4.0));
+    Assert(prom.GaugeSet(r,"health","Health",Map.New(),2.0));
+    AssertEq(prom.MetadataBytes(r),used); AssertEq(prom.SeriesCount(r),3);
+    Assert(prom.Render(r).Contains(r#"events_total{worker="a"} 5"#));
+    Assert(prom.Render(r).Contains("health 2"));
+}
+
+@Test
+fn RetainedMetadataAndInputBoundsRejectWithoutMutation() {
+    const label:Map<string,string> = Map.New(); label.Set("room","茶");
+    const reference=prom.NewRegistry(); Assert(prom.GaugeSet(reference,"metric","Help",label,1.0));
+    const weight=prom.MetadataBytes(reference) as int32; Assert(weight>0);
+    const exact=prom.NewBoundedRegistry(4,4,weight,65536); Assert(exact.Ok);
+    const r=exact.Value; Assert(prom.GaugeSet(r,"metric","Help",label,1.0)); AssertEq(prom.MetadataBytes(r),weight);
+    const below=prom.NewBoundedRegistry(4,4,weight-1,65536); Assert(below.Ok);
+    Assert(!prom.GaugeSet(below.Value,"metric","Help",label,1.0)); AssertEq(prom.SeriesCount(below.Value),0);
+    Assert(!prom.GaugeSet(r,"other","Other",Map.New(),1.0));
+    Assert(prom.GaugeSet(r,"metric","Help",label,2.0)); AssertEq(prom.MetadataBytes(r),weight);
+    const probe=prom.NewRegistry();
+    var large="x"; for i in 0..11 { large+=large; }
+    Assert(!prom.GaugeSet(probe,large,"Help",Map.New(),1.0));
+    Assert(!prom.GaugeSet(probe,"x",large,Map.New(),1.0));
+    const tooValue:Map<string,string> = Map.New(); tooValue.Set("label",large);
+    Assert(!prom.GaugeSet(probe,"x","Help",tooValue,1.0));
+    const tooMany:Map<string,string> = Map.New(); for i in 0..17 { tooMany.Set("l"+ToString(i),"v"); }
+    Assert(!prom.GaugeSet(probe,"x","Help",tooMany,1.0));
+    const buckets:List<float64> = List.New(); for i in 0..65 { buckets.Push(i as float64); }
+    Assert(!prom.HistogramObserve(probe,"x","Help",Map.New(),buckets,1.0));
+    AssertEq(prom.FamilyCount(probe),0); AssertEq(prom.SeriesCount(probe),0); AssertEq(prom.MetadataBytes(probe),0);
+    const invalid=prom.NewBoundedRegistry(0,1,1,1); Assert(!invalid.Ok); Assert(!prom.CounterInc(invalid.Value,"x","X",Map.New()));
+    Assert(!prom.RenderBounded(invalid.Value).Ok);
+}
+
+@Test
+fn OutputLimitExactAndScrapeNeverReturnsPartialMetrics() {
+    const labels:Map<string,string> = Map.New(); labels.Set("room","茶");
+    const reference=prom.NewRegistry(); Assert(prom.GaugeSet(reference,"x","metric",labels,1.0));
+    const sample=prom.RenderBounded(reference); Assert(sample.Ok);
+    const bytes=sample.Text.AsBytes().Len();
+    const exact=prom.NewBoundedRegistry(1,1,65536,bytes); Assert(exact.Ok);
+    Assert(prom.GaugeSet(exact.Value,"x","metric",labels,1.0));
+    const rendered=prom.RenderBounded(exact.Value); Assert(rendered.Ok); AssertEq(rendered.Text,sample.Text);
+    const small=prom.NewBoundedRegistry(1,1,65536,bytes-1); Assert(small.Ok);
+    Assert(prom.GaugeSet(small.Value,"x","metric",labels,1.0));
+    const rejected=prom.RenderBounded(small.Value); Assert(!rejected.Ok); AssertEq(rejected.Error,"scrape_output_limit"); AssertEq(rejected.Text,"");
+    AssertEq(prom.Render(small.Value),"");
+    const http=prom.HandleScrape("GET /metrics HTTP/1.1\r\n\r\n",small.Value);
+    Assert(http.StartsWith("HTTP/1.1 503 Service Unavailable\r\n")); Assert(!http.Contains("# HELP")); Assert(!http.Contains("# TYPE"));
+    const head=prom.HandleScrape("HEAD /metrics HTTP/1.1\r\n\r\n",small.Value);
+    Assert(head.StartsWith("HTTP/1.1 503 Service Unavailable\r\n") && head.EndsWith("\r\n\r\n"));
+    AssertEq(prom.SeriesCount(small.Value),1); Assert(prom.GaugeSet(small.Value,"x","metric",labels,2.0));
+    Assert(prom.HandleScrape("GET /metrics HTTP/9.0\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
+    Assert(prom.HandleScrape("GET  /metrics HTTP/1.1\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
+    var huge="x"; for i in 0..15 { huge+=huge; }
+    Assert(prom.HandleScrape(huge,small.Value).StartsWith("HTTP/1.1 400"));
+    const tiny=prom.NewBoundedRegistry(1,1,65536,32); const buckets:List<float64> = List.New(); buckets.Push(1.0);
+    Assert(prom.HistogramObserve(tiny.Value,"h","H",Map.New(),buckets,1.0));
+    Assert(!prom.RenderBounded(tiny.Value).Ok && prom.RenderBounded(tiny.Value).Text=="");
+}
+
+@Test
+fn IndexedFamilySuffixAndStableOrdering() {
+    const r=prom.NewRegistry();
+    const buckets:List<float64> = List.New(); buckets.Push(1.0);
+    Assert(prom.HistogramObserve(r,"h","H",Map.New(),buckets,1.0));
+    const before=prom.MetadataBytes(r);
+    Assert(!prom.GaugeSet(r,"h_bucket","Conflict",Map.New(),1.0));
+    Assert(!prom.GaugeSet(r,"h_sum","Conflict",Map.New(),1.0));
+    Assert(!prom.GaugeSet(r,"h_count","Conflict",Map.New(),1.0));
+    AssertEq(prom.MetadataBytes(r),before); AssertEq(prom.SeriesCount(r),1);
+    for i in [7,1,8,0,5,3,4,2,6] { const l:Map<string,string> = Map.New(); l.Set("id",ToString(i)); Assert(prom.GaugeSet(r,"a","A",l,i as float64)); }
+    const a=prom.RenderBounded(r); const b=prom.RenderBounded(r); Assert(a.Ok && b.Ok); AssertEq(a.Text,b.Text);
+    var previous:int64=-1;
+    for i in 0..9 { const pos=a.Text.IndexOf(r#"a{id=""#+ToString(i)+r#""}"#); Assert(pos>previous); previous=pos; }
+}

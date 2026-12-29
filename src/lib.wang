@@ -5,6 +5,7 @@ pub class Series {
     Help: string;
     Kind: string;
     Labels: Map<string, string>;
+    LabelIdentity: string;
     Value: float64;
     Buckets: List<float64>;
     BucketCounts: List<int64>;
@@ -23,50 +24,115 @@ pub class Series {
     }
 }
 
-pub class Registry {
-    Items: List<Series>;
+// Expose operations, not mutable collections. Concrete fields are public by
+// Wang's class rules, so return an interface with a hidden implementation.
+pub interface Registry {
+    fn CounterAdd(name:string,help:string,labels:Map<string,string>,delta:float64) -> bool;
+    fn GaugeSet(name:string,help:string,labels:Map<string,string>,value:float64) -> bool;
+    fn HistogramObserve(name:string,help:string,labels:Map<string,string>,buckets:List<float64>,value:float64) -> bool;
+    fn RenderBounded() -> RenderResult;
+    fn SeriesCount() -> int32;
+    fn FamilyCount() -> int32;
+    fn MetadataBytes() -> int64;
+}
+pub class RegistryOpen { Ok:bool; Error:string; Value:Registry; }
+pub class RenderResult { Ok:bool; Error:string; Text:string; }
+class Family { Kind:string; Help:string; Buckets:List<float64>; }
+class Admission { Ok:bool; Index:int32; NewFamily:bool; Identity:string; LabelIdentity:string; Weight:int64; }
 
-    fn CounterAdd(name: string, help: string, labels: Map<string, string>, delta: float64) -> bool {
-        if (!Finite(delta) || delta < 0.0 || !RegistrationAllowed(self, name, help, labels, "counter", List.New())) { return false; }
-        var index = Find(self, name, labels);
-        if (index >= 0) {
-            var series = self.Items.Get(index as int32);
-            var next = series.Value + delta;
-            if (!Finite(next)) { return false; }
-            series.Value = next;
-            return true;
-        }
-        self.Items.Push(new Series { Name: name, Help: help, Kind: "counter", Labels: CopyLabels(labels), Value: delta, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
-        return true;
+class registryState implements Registry {
+    Items:List<Series>;
+    Families:Map<string,Family>;
+    Index:Map<string,int32>;
+    Reserved:Map<string,bool>;
+    Valid:bool;
+    MaxFamilies:int32;
+    MaxSeries:int32;
+    MaxMetadataBytes:int64;
+    MaxOutputBytes:int32;
+    Used:int64;
+
+    fn SeriesCount() -> int32 { return self.Items.Len() as int32; }
+    fn FamilyCount() -> int32 { return self.Families.Len() as int32; }
+    fn MetadataBytes() -> int64 { return self.Used; }
+    fn RenderBounded() -> RenderResult {
+        if (!self.Valid) { return renderFailure("invalid_registry_limits"); }
+        return renderItems(self.Items,self.MaxOutputBytes);
     }
 
-    fn GaugeSet(name: string, help: string, labels: Map<string, string>, value: float64) -> bool {
-        if (!RegistrationAllowed(self, name, help, labels, "gauge", List.New())) { return false; }
-        var index = Find(self, name, labels);
-        if (index >= 0) {
-            self.Items.Get(index as int32).Value = value;
-            return true;
+    fn insert(ad:Admission,name:string,help:string,labels:Map<string,string>,kind:string,buckets:List<float64>,value:float64) -> bool {
+        const series=new Series { Name:name, Help:help, Kind:kind, Labels:CopyLabels(labels), LabelIdentity:ad.LabelIdentity, Value:0.0, Buckets:List.New(), BucketCounts:List.New(), Sum:0.0, Count:0 };
+        if (kind=="histogram") {
+            for i in 0..buckets.Len() { series.Buckets.Push(buckets.Get(i)); series.BucketCounts.Push(0); }
+            if (!series.Observe(value)) { return false; }
+        } else { series.Value=value; }
+        if (ad.NewFamily) {
+            const familyBuckets:List<float64> = List.New();
+            for i in 0..buckets.Len() { familyBuckets.Push(buckets.Get(i)); }
+            self.Families.Set(name,new Family { Kind:kind, Help:help, Buckets:familyBuckets });
+            if (kind=="histogram") {
+                self.Reserved.Set(name+"_bucket",true);
+                self.Reserved.Set(name+"_sum",true);
+                self.Reserved.Set(name+"_count",true);
+            }
         }
-        self.Items.Push(new Series { Name: name, Help: help, Kind: "gauge", Labels: CopyLabels(labels), Value: value, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 });
-        return true;
-    }
-
-    fn HistogramObserve(name: string, help: string, labels: Map<string, string>, buckets: List<float64>, value: float64) -> bool {
-        if (!Finite(value) || !RegistrationAllowed(self, name, help, labels, "histogram", buckets)) { return false; }
-        var index = Find(self, name, labels);
-        if (index >= 0) { return self.Items.Get(index as int32).Observe(value); }
-        var series = new Series { Name: name, Help: help, Kind: "histogram", Labels: CopyLabels(labels), Value: 0.0, Buckets: List.New(), BucketCounts: List.New(), Sum: 0.0, Count: 0 };
-        for b in 0..buckets.Len() { series.Buckets.Push(buckets.Get(b)); series.BucketCounts.Push(0); }
-        if (!series.Observe(value)) { return false; }
+        self.Index.Set(ad.Identity,self.Items.Len() as int32);
         self.Items.Push(series);
+        self.Used+=ad.Weight;
         return true;
+    }
+
+    fn CounterAdd(name:string,help:string,labels:Map<string,string>,delta:float64) -> bool {
+        if (!Finite(delta) || delta<0.0) { return false; }
+        const empty:List<float64> = List.New();
+        const ad=admit(self,name,help,labels,"counter",empty);
+        if (!ad.Ok) { return false; }
+        if (ad.Index>=0) {
+            const series=self.Items.Get(ad.Index);
+            const next=series.Value+delta;
+            if (!Finite(next)) { return false; }
+            series.Value=next;
+            return true;
+        }
+        return self.insert(ad,name,help,labels,"counter",empty,delta);
+    }
+    fn GaugeSet(name:string,help:string,labels:Map<string,string>,value:float64) -> bool {
+        const empty:List<float64> = List.New();
+        const ad=admit(self,name,help,labels,"gauge",empty);
+        if (!ad.Ok) { return false; }
+        if (ad.Index>=0) { self.Items.Get(ad.Index).Value=value; return true; }
+        return self.insert(ad,name,help,labels,"gauge",empty,value);
+    }
+    fn HistogramObserve(name:string,help:string,labels:Map<string,string>,buckets:List<float64>,value:float64) -> bool {
+        if (!Finite(value)) { return false; }
+        const ad=admit(self,name,help,labels,"histogram",buckets);
+        if (!ad.Ok) { return false; }
+        if (ad.Index>=0) { return self.Items.Get(ad.Index).Observe(value); }
+        return self.insert(ad,name,help,labels,"histogram",buckets,value);
     }
 }
 
-// @api Create an empty metrics registry. | 创建空指标注册表。
-pub fn NewRegistry() -> Registry {
-    return new Registry { Items: List.New() };
+fn openRegistry(valid:bool,families:int32,series:int32,metadata:int32,output:int32) -> Registry {
+    return new registryState { Items:List.New(), Families:Map.New(), Index:Map.New(), Reserved:Map.New(), Valid:valid, MaxFamilies:families, MaxSeries:series, MaxMetadataBytes:metadata as int64, MaxOutputBytes:output, Used:0 };
 }
+
+// @api Create a registry with safe default cardinality and byte budgets. | 创建具备默认基数及字节预算的指标注册表。
+pub fn NewRegistry() -> Registry { return openRegistry(true,256,4096,4194304,8388608); }
+
+// @api Create a bounded registry with explicit limits, invalid configuration fails closed. | 创建显式有界注册表，非法配置关闭。
+pub fn NewBoundedRegistry(maxFamilies:int32,maxSeries:int32,maxMetadataBytes:int32,maxOutputBytes:int32) -> RegistryOpen {
+    if (maxFamilies<1 || maxFamilies>4096 || maxSeries<1 || maxSeries>16384 || maxMetadataBytes<1 || maxMetadataBytes>16777216 || maxOutputBytes<1 || maxOutputBytes>16777216) {
+        return new RegistryOpen { Ok:false, Error:"invalid_registry_limits", Value:openRegistry(false,0,0,0,0) };
+    }
+    return new RegistryOpen { Ok:true, Error:"", Value:openRegistry(true,maxFamilies,maxSeries,maxMetadataBytes,maxOutputBytes) };
+}
+
+// @api Count currently admitted metric families. | 统计已接纳指标族。
+pub fn FamilyCount(r:Registry) -> int32 { return r.FamilyCount(); }
+// @api Count currently admitted unique time series. | 统计已接纳唯一序列。
+pub fn SeriesCount(r:Registry) -> int32 { return r.SeriesCount(); }
+// @api Report logical retained metadata admission bytes (not process heap). | 返回逻辑元数据接纳字节数（非进程堆内存）。
+pub fn MetadataBytes(r:Registry) -> int64 { return r.MetadataBytes(); }
 
 fn LabelKey(labels: Map<string, string>) -> string {
     // Quoted, escaped labels with validated names are an injective identity.
@@ -74,8 +140,9 @@ fn LabelKey(labels: Map<string, string>) -> string {
 }
 
 fn ValidName(name: string, metric: bool) -> bool {
+    if (name.Len() == 0 || name.Len()>128) { return false; }
     var data = name.AsBytes();
-    if (data.Len() == 0) { return false; }
+    if (data.Len()>128) { return false; }
     for i in 0..data.Len() {
         var n = data[i] as int32;
         if ((n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 95 || (metric && n == 58)) { continue; }
@@ -85,8 +152,10 @@ fn ValidName(name: string, metric: bool) -> bool {
     return true;
 }
 
-fn ValidText(text: string) -> bool {
+fn ValidText(text: string,limit:int32) -> bool {
+    if (text.Len()>limit) { return false; }
     var data = text.AsBytes();
+    if (data.Len()>limit) { return false; }
     for i in 0..data.Len() {
         var n = data[i] as int32;
         if ((n < 32 && n != 9 && n != 10) || n == 127) { return false; }
@@ -115,10 +184,6 @@ fn CopyLabels(labels: Map<string, string>) -> Map<string, string> {
     return copy;
 }
 
-fn HistogramSuffix(name: string, candidate: string) -> bool {
-    return candidate == name + "_bucket" || candidate == name + "_sum" || candidate == name + "_count";
-}
-
 fn SameBuckets(left: List<float64>, right: List<float64>) -> bool {
     if (left.Len() != right.Len()) { return false; }
     for i in 0..left.Len() { if (left.Get(i) != right.Get(i)) { return false; } }
@@ -126,6 +191,7 @@ fn SameBuckets(left: List<float64>, right: List<float64>) -> bool {
 }
 
 fn ValidBuckets(buckets: List<float64>) -> bool {
+    if (buckets.Len()>64) { return false; }
     for i in 0..buckets.Len() {
         var value = buckets.Get(i);
         if (!Finite(value)) { return false; }
@@ -134,33 +200,41 @@ fn ValidBuckets(buckets: List<float64>) -> bool {
     return true;
 }
 
-fn RegistrationAllowed(r: Registry, name: string, help: string, labels: Map<string, string>, kind: string, buckets: List<float64>) -> bool {
-    if (!ValidName(name, true) || !ValidText(help)) { return false; }
-    var keys = labels.Keys();
+fn refused() -> Admission { return new Admission { Ok:false, Index:-1, NewFamily:false, Identity:"", LabelIdentity:"", Weight:0 }; }
+fn admit(r:registryState,name:string,help:string,labels:Map<string,string>,kind:string,buckets:List<float64>) -> Admission {
+    if (!r.Valid || !ValidName(name,true) || !ValidText(help,1024) || labels.Len()>16 || r.Reserved.Has(name)) { return refused(); }
+    const keys=labels.Keys();
+    var rawLabelBytes:int64=0;
     for i in 0..keys.Len() {
-        var key = keys.Get(i);
-        if (!ValidName(key, false) || key.StartsWith("__") || (kind == "histogram" && key == "le") || !ValidText(labels.Get(key))) { return false; }
+        const key=keys.Get(i); const value=labels.Get(key);
+        if (!ValidName(key,false) || key.StartsWith("__") || (kind=="histogram" && key=="le") || !ValidText(value,256)) { return refused(); }
+        rawLabelBytes+=key.AsBytes().Len()+value.AsBytes().Len();
     }
-    if (kind == "histogram" && !ValidBuckets(buckets)) { return false; }
-    for i in 0..r.Items.Len() {
-        var series = r.Items.Get(i);
-        if (series.Name == name) {
-            if (series.Kind != kind || series.Help != help) { return false; }
-            if (kind == "histogram" && !SameBuckets(series.Buckets, buckets)) { return false; }
-        } else {
-            if ((series.Kind == "histogram" && HistogramSuffix(series.Name, name)) || (kind == "histogram" && HistogramSuffix(name, series.Name))) { return false; }
-        }
+    if (kind=="histogram" && !ValidBuckets(buckets)) { return refused(); }
+    const newFamily=!r.Families.Has(name);
+    if (newFamily) {
+        if (r.Families.Len()>=r.MaxFamilies) { return refused(); }
+        if (kind=="histogram" && (r.Families.Has(name+"_bucket") || r.Families.Has(name+"_sum") || r.Families.Has(name+"_count") || r.Reserved.Has(name+"_bucket") || r.Reserved.Has(name+"_sum") || r.Reserved.Has(name+"_count"))) { return refused(); }
+    } else {
+        const family=r.Families.Get(name);
+        if (family.Kind!=kind || family.Help!=help || (kind=="histogram" && !SameBuckets(family.Buckets,buckets))) { return refused(); }
     }
-    return true;
-}
-
-fn Find(r: Registry, name: string, labels: Map<string, string>) -> int64 {
-    var key = LabelKey(labels);
-    for i in 0..r.Items.Len() {
-        var series = r.Items.Get(i);
-        if (series.Name == name && LabelKey(series.Labels) == key) { return i as int64; }
+    const label=LabelKey(labels);
+    const identity=name+label;
+    if (r.Index.Has(identity)) { return new Admission { Ok:true, Index:r.Index.Get(identity), NewFamily:false, Identity:identity, LabelIdentity:label, Weight:0 }; }
+    if (r.Items.Len()>=r.MaxSeries) { return refused(); }
+    // Conservative logical retained bytes: copied names/help/labels, cached
+    // escaped identity and index key, per-series buckets/counts, family
+    // metadata/reserved names and fixed per-object/entry bookkeeping.
+    const nameBytes=name.AsBytes().Len() as int64;
+    const helpBytes=help.AsBytes().Len() as int64;
+    var weight:int64=128+2*nameBytes+helpBytes+rawLabelBytes+2*(label.AsBytes().Len() as int64)+(labels.Len() as int64)*32+(buckets.Len() as int64)*16;
+    if (newFamily) {
+        weight+=128+nameBytes+helpBytes+(buckets.Len() as int64)*8;
+        if (kind=="histogram") { weight+=3*(nameBytes+40); }
     }
-    return -1;
+    if (weight>r.MaxMetadataBytes-r.Used) { return refused(); }
+    return new Admission { Ok:true, Index:-1, NewFamily:newFamily, Identity:identity, LabelIdentity:label, Weight:weight };
 }
 
 // Mutators return false for invalid/conflicting input and leave registry unchanged.
@@ -227,54 +301,75 @@ fn LabelSetWith(labels: Map<string, string>, extra_key: string, extra_value: str
     return m;
 }
 
-fn NameLower(a: Series, b: Series) -> bool {
-    if (a.Name != b.Name) { return a.Name < b.Name; }
-    return LabelKey(a.Labels) < LabelKey(b.Labels);
+fn NameLower(a:Series,b:Series) -> bool {
+    if (a.Name!=b.Name) { return a.Name<b.Name; }
+    return a.LabelIdentity<b.LabelIdentity;
 }
 
-// @api Render sorted escaped Prometheus text exposition. | 输出排序且转义后的 Prometheus 文本。
-pub fn Render(r: Registry) -> string {
-    const sorted: List<int32> = List.New();
-    var i: int64 = 0;
-    while (i < r.Items.Len()) {
-        const s: Series = r.Items.Get(i as int32);
-        var j: int64 = 0;
-        var placed: bool = false;
-        while (j < sorted.Len()) {
-            if (NameLower(s, r.Items.Get(sorted.Get(j as int32)))) { sorted.Insert(j as int32, i as int32); placed = true; break; }
-            j += 1;
-        }
-        if (!placed) { sorted.Push(i as int32); }
-        i += 1;
-    }
-    var out: string = "";
-    var last_name: string = "";
-    i = 0;
-    while (i < sorted.Len()) {
-        const s: Series = r.Items.Get(sorted.Get(i as int32));
-        if (s.Name != last_name) {
-            out += "# HELP " + s.Name + " " + EscapeHelp(s.Help) + Crypto.HexDecode("0a");
-            out += "# TYPE " + s.Name + " " + s.Kind + Crypto.HexDecode("0a");
-            last_name = s.Name;
-        }
-        if (s.Kind == "histogram") {
-            var b: int64 = 0;
-            while (b < s.Buckets.Len()) {
-                const bm: Map<string, string> = LabelSetWith(s.Labels, "le", FloatText(s.Buckets.Get(b as int32)));
-                out += s.Name + "_bucket" + LabelsText(bm) + " " + "{s.BucketCounts.Get(b as int32)}" + Crypto.HexDecode("0a");
-                b += 1;
+// Stable bottom-up merge ordering over integer indexes, with cached label
+// identity instead of repeatedly sorting/escaping labels in comparisons.
+fn orderedIndexes(items:List<Series>) -> [int32] {
+    var source:[int32]=[]; var target:[int32]=[];
+    for i in 0..items.Len() { source.Push(i); target.Push(0); }
+    var width:int32=1;
+    while (width<source.Len()) {
+        var start:int32=0;
+        while (start<source.Len()) {
+            var mid=start+width; if (mid>source.Len()) { mid=source.Len(); }
+            var end=mid+width; if (end>source.Len()) { end=source.Len(); }
+            var a=start; var b=mid; var dest=start;
+            while (dest<end) {
+                if (a>=mid || (b<end && NameLower(items.Get(source.Get(b)),items.Get(source.Get(a))))) {
+                    target.Set(dest,source.Get(b)); b+=1;
+                } else { target.Set(dest,source.Get(a)); a+=1; }
+                dest+=1;
             }
-            const im: Map<string, string> = LabelSetWith(s.Labels, "le", "+Inf");
-            out += s.Name + "_bucket" + LabelsText(im) + " " + "{s.Count}" + Crypto.HexDecode("0a");
-            out += s.Name + "_sum" + LabelsText(s.Labels) + " " + FloatText(s.Sum) + Crypto.HexDecode("0a");
-            out += s.Name + "_count" + LabelsText(s.Labels) + " " + "{s.Count}" + Crypto.HexDecode("0a");
-        } else {
-            out += s.Name + LabelsText(s.Labels) + " " + FloatText(s.Value) + Crypto.HexDecode("0a");
+            start=end;
         }
-        i += 1;
+        const swap=source; source=target; target=swap; width*=2;
     }
-    return out;
+    return source;
 }
+
+class RenderBuffer {
+    Parts:List<string>; Used:int64; Limit:int64;
+    fn append(line:string) -> bool {
+        const size=line.AsBytes().Len() as int64;
+        if (size>self.Limit-self.Used) { return false; }
+        self.Parts.Push(line); self.Used+=size; return true;
+    }
+}
+fn renderFailure(reason:string) -> RenderResult { return new RenderResult { Ok:false, Error:reason, Text:"" }; }
+fn renderItems(items:List<Series>,limit:int32) -> RenderResult {
+    const sorted=orderedIndexes(items);
+    const out=new RenderBuffer { Parts:List.New(), Used:0, Limit:limit as int64 };
+    var last="";
+    for i in 0..sorted.Len() {
+        const s=items.Get(sorted.Get(i));
+        if (s.Name!=last) {
+            if (!out.append("# HELP "+s.Name+" "+EscapeHelp(s.Help)+"\n") || !out.append("# TYPE "+s.Name+" "+s.Kind+"\n")) { return renderFailure("scrape_output_limit"); }
+            last=s.Name;
+        }
+        if (s.Kind=="histogram") {
+            for b in 0..s.Buckets.Len() {
+                const labels=LabelSetWith(s.Labels,"le",FloatText(s.Buckets.Get(b)));
+                if (!out.append(s.Name+"_bucket"+LabelsText(labels)+" "+ToString(s.BucketCounts.Get(b))+"\n")) { return renderFailure("scrape_output_limit"); }
+            }
+            const inf=LabelSetWith(s.Labels,"le","+Inf");
+            if (!out.append(s.Name+"_bucket"+LabelsText(inf)+" "+ToString(s.Count)+"\n")
+                || !out.append(s.Name+"_sum"+s.LabelIdentity+" "+FloatText(s.Sum)+"\n")
+                || !out.append(s.Name+"_count"+s.LabelIdentity+" "+ToString(s.Count)+"\n")) { return renderFailure("scrape_output_limit"); }
+        } else {
+            if (!out.append(s.Name+s.LabelIdentity+" "+FloatText(s.Value)+"\n")) { return renderFailure("scrape_output_limit"); }
+        }
+    }
+    return new RenderResult { Ok:true, Error:"", Text:out.Parts.Join("") };
+}
+
+// @api Render exact bounded sorted escaped exposition or an empty error result. | 输出有界排序转义文本，拒绝时返回空错误结果。
+pub fn RenderBounded(r:Registry) -> RenderResult { return r.RenderBounded(); }
+// @api Compatibility renderer: returns empty on refused output; prefer RenderBounded. | 兼容输出，拒绝时为空，推荐 RenderBounded。
+pub fn Render(r:Registry) -> string { return r.RenderBounded().Text; }
 
 // @api Increment a counter by one or return false on refusal. | 计数器加一，非法时返回 false。
 pub fn CounterInc(r: Registry, name: string, help: string, labels: Map<string, string>) -> bool {
@@ -297,12 +392,13 @@ fn StatusResponse(code: int64, reason: string, body: string, head_only: bool, ex
 // @api Render GET or HEAD metrics response without performing any socket I/O. | 纯函数生成 GET 或 HEAD 指标响应，不执行网络 I/O。
 pub fn HandleScrape(raw_request: string, r: Registry) -> string {
     const crlf: string = Crypto.HexDecode("0d0a");
+    if (raw_request.Len()>16384 || raw_request.AsBytes().Len()>16384) { return StatusResponse(400,"Bad Request","bad request\n",false,""); }
     const cut: int64 = raw_request.IndexOf(crlf);
-    var line: string = raw_request;
-    if (cut >= 0) { line = raw_request.Substr(0, cut as int32); }
-    const parts = line.Split(" ");
-    if (parts.Len() < 2) {
-        return StatusResponse(400, "Bad Request", "bad request\n", false, "");
+    if (cut<0) { return StatusResponse(400,"Bad Request","bad request\n",false,""); }
+    const line=raw_request.Substr(0,cut as int32);
+    const parts=line.Split(" ");
+    if (parts.Len()!=3 || parts.Get(0)=="" || parts.Get(1)=="" || (parts.Get(2)!="HTTP/1.1" && parts.Get(2)!="HTTP/1.0")) {
+        return StatusResponse(400,"Bad Request","bad request\n",false,"");
     }
     const method: string = parts.Get(0);
     var target: string = parts.Get(1);
@@ -315,5 +411,7 @@ pub fn HandleScrape(raw_request: string, r: Registry) -> string {
     if (target != "/metrics") {
         return StatusResponse(404, "Not Found", "not found\n", head_only, "");
     }
-    return StatusResponse(200, "OK", Render(r), head_only, "");
+    const rendered=RenderBounded(r);
+    if (!rendered.Ok) { return StatusResponse(503,"Service Unavailable","metrics output limit\n",head_only,""); }
+    return StatusResponse(200,"OK",rendered.Text,head_only,"");
 }

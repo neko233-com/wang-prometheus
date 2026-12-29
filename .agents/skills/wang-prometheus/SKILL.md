@@ -30,3 +30,7 @@ Use the exact package API, not a guessed standard-library equivalent.
 - Start with `wang check .`; run only the affected existing test group(s): `tests/Prometheus.test.wang`.
 - Example from repo root: `wang test tests/Prometheus.test.wang --strict -j 1` and `wang test tests/Prometheus.test.wang --strict --native -j 1`. These are commands, not new verification receipts. Use only the changed test group during development; use explicit synthetic/local service fixtures and remove only owned scratch processes/files.
 - If the checked compiler or dependency rejects older syntax, migrate intentionally with tests; never disable ownership to hide a diagnostic. Do not claim TLS, live service, platform or production acceptance beyond actual evidence.
+
+## Bounded registry stage
+
+Use NewRegistry safe defaults or NewBoundedRegistry positive explicit family/series/logical metadata/output limits, check Ok. Read FamilyCount/SeriesCount/MetadataBytes, never raw Items. Prefer RenderBounded result; Render empty on refusal is not success; HandleScrape fixed503 never partial. Single-owner stable labels, no unbounded cardinality/user IDs. Run WANG_GATE_COMPILER=wang python3 -B integration/CheckOpaqueRegistry.py. No real scrape service or throughput claim.
