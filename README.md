@@ -75,3 +75,5 @@ Small cardinality/metadata bounds, existing updates, exact output cap and
 Reproduce `WANG_GATE_COMPILER=wang python3 -B integration/CheckOpaqueRegistry.py`.
 No real Prometheus service, external networking, cross-platform, concurrent
 registry or throughput claim.
+
+Canonical source uses `Prometheus` code-visible dependency/import alias, exact `src/Lib.wang` entry and unchanged Git distribution identity. Actual CWANG=0 Mac strict retirement19f2689: ownership clean and 15/15 existing synthetic VM tests. No new live endpoint/native/platform/production claim.

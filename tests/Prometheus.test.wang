@@ -1,48 +1,48 @@
-import "../src/lib.wang" as prom;
+import "../src/Lib.wang" as Prometheus;
 
 @Test
 fn counter_adds_and_ignores_negative() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
     l.Set("route", "/home");
-    prom.CounterAdd(r, "http_requests_total", "Total requests", l, 2.0);
-    prom.CounterAdd(r, "http_requests_total", "Total requests", l, 3.0);
-    prom.CounterAdd(r, "http_requests_total", "Total requests", l, -5.0);
-    const text: string = prom.Render(r);
+    Prometheus.CounterAdd(r, "http_requests_total", "Total requests", l, 2.0);
+    Prometheus.CounterAdd(r, "http_requests_total", "Total requests", l, 3.0);
+    Prometheus.CounterAdd(r, "http_requests_total", "Total requests", l, -5.0);
+    const text: string = Prometheus.Render(r);
     Assert(text.Contains("# TYPE http_requests_total counter"));
     Assert(text.Contains(r#"http_requests_total{route="/home"} 5"#));
 }
 
 @Test
 fn gauge_keeps_last_value() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
-    prom.GaugeSet(r, "queue_depth", "Depth", l, 10.0);
-    prom.GaugeSet(r, "queue_depth", "Depth", l, 4.0);
-    Assert(prom.Render(r).Contains("queue_depth 4"));
+    Prometheus.GaugeSet(r, "queue_depth", "Depth", l, 10.0);
+    Prometheus.GaugeSet(r, "queue_depth", "Depth", l, 4.0);
+    Assert(Prometheus.Render(r).Contains("queue_depth 4"));
 }
 
 @Test
 fn labels_are_sorted_and_escaped() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
     l.Set("z", "last");
     l.Set("a", "say \"hi\"");
-    prom.CounterAdd(r, "events_total", "Events", l, 1.0);
-    Assert(prom.Render(r).Contains(r#"events_total{a="say \"hi\"",z="last"} 1"#));
+    Prometheus.CounterAdd(r, "events_total", "Events", l, 1.0);
+    Assert(Prometheus.Render(r).Contains(r#"events_total{a="say \"hi\"",z="last"} 1"#));
 }
 
 @Test
 fn histogram_is_cumulative_with_inf_sum_count() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
     const buckets: List<float64> = List.New();
     buckets.Push(0.1);
     buckets.Push(1.0);
-    prom.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 0.05);
-    prom.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 0.5);
-    prom.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 2.0);
-    const text: string = prom.Render(r);
+    Prometheus.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 0.05);
+    Prometheus.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 0.5);
+    Prometheus.HistogramObserve(r, "lat_seconds", "Latency", l, buckets, 2.0);
+    const text: string = Prometheus.Render(r);
     Assert(text.Contains(r#"lat_seconds_bucket{le="0.1"} 1"#));
     Assert(text.Contains(r#"lat_seconds_bucket{le="1.0"} 2"#));
     Assert(text.Contains(r#"lat_seconds_bucket{le="+Inf"} 3"#));
@@ -51,11 +51,11 @@ fn histogram_is_cumulative_with_inf_sum_count() {
 
 @Test
 fn render_is_deterministic_sorted_by_name() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
-    prom.GaugeSet(r, "b_metric", "B", l, 2.0);
-    prom.GaugeSet(r, "a_metric", "A", l, 1.0);
-    const text: string = prom.Render(r);
+    Prometheus.GaugeSet(r, "b_metric", "B", l, 2.0);
+    Prometheus.GaugeSet(r, "a_metric", "A", l, 1.0);
+    const text: string = Prometheus.Render(r);
     Assert(text.IndexOf("a_metric") < text.IndexOf("b_metric"));
     Assert(text.Contains(r#"# HELP a_metric A
 # TYPE a_metric gauge
@@ -65,35 +65,35 @@ a_metric 1.0
 
 @Test
 fn scrape_handler_serves_metrics_and_rejects_other_requests() {
-    const r = prom.NewRegistry();
+    const r = Prometheus.NewRegistry();
     const l: Map<string, string> = Map.New();
-    prom.CounterInc(r, "jobs_total", "Jobs", l);
-    prom.CounterInc(r, "jobs_total", "Jobs", l);
-    const ok = prom.HandleScrape("GET /metrics?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", r);
+    Prometheus.CounterInc(r, "jobs_total", "Jobs", l);
+    Prometheus.CounterInc(r, "jobs_total", "Jobs", l);
+    const ok = Prometheus.HandleScrape("GET /metrics?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n", r);
     Assert(ok.StartsWith("HTTP/1.1 200 OK\r\n"));
     Assert(ok.Contains("Content-Type: text/plain; version=0.0.4; charset=utf-8"));
     Assert(ok.Contains("\r\n\r\n# HELP jobs_total Jobs\n# TYPE jobs_total counter\njobs_total 2.0\n"));
-    const head = prom.HandleScrape("HEAD /metrics HTTP/1.1\r\n\r\n", r);
+    const head = Prometheus.HandleScrape("HEAD /metrics HTTP/1.1\r\n\r\n", r);
     Assert(head.StartsWith("HTTP/1.1 200 OK\r\n") && head.EndsWith("\r\n\r\n"));
-    Assert(prom.HandleScrape("GET /health HTTP/1.1\r\n\r\n", r).StartsWith("HTTP/1.1 404 Not Found\r\n"));
-    const post = prom.HandleScrape("POST /metrics HTTP/1.1\r\n\r\n", r);
+    Assert(Prometheus.HandleScrape("GET /health HTTP/1.1\r\n\r\n", r).StartsWith("HTTP/1.1 404 Not Found\r\n"));
+    const post = Prometheus.HandleScrape("POST /metrics HTTP/1.1\r\n\r\n", r);
     Assert(post.StartsWith("HTTP/1.1 405 Method Not Allowed\r\n"));
     Assert(post.Contains("Allow: GET, HEAD\r\n"));
-    Assert(prom.HandleScrape("garbage", r).StartsWith("HTTP/1.1 400 Bad Request\r\n"));
+    Assert(Prometheus.HandleScrape("garbage", r).StartsWith("HTTP/1.1 400 Bad Request\r\n"));
 }
 
 @Test
 fn LabelIdentityIsUnambiguousAndSnapshotted() {
-    var registry = prom.NewRegistry();
+    var registry = Prometheus.NewRegistry();
     var one: Map<string, string> = Map.New();
     var two: Map<string, string> = Map.New();
     one.Set("a", "x,b=y");
     two.Set("a", "x");
     two.Set("b", "y");
-    prom.GaugeSet(registry, "thing", "Thing", one, 1.0);
-    prom.GaugeSet(registry, "thing", "Thing", two, 2.0);
+    Prometheus.GaugeSet(registry, "thing", "Thing", one, 1.0);
+    Prometheus.GaugeSet(registry, "thing", "Thing", two, 2.0);
     one.Set("a", "changed");
-    var rendered = prom.Render(registry);
+    var rendered = Prometheus.Render(registry);
     Assert(rendered.Contains(r#"thing{a="x,b=y"} 1"#));
     Assert(rendered.Contains(r#"thing{a="x",b="y"} 2"#));
     Assert(!rendered.Contains("changed"));
@@ -101,22 +101,22 @@ fn LabelIdentityIsUnambiguousAndSnapshotted() {
 
 @Test
 fn FamilyAndHistogramContracts() {
-    var registry = prom.NewRegistry();
+    var registry = Prometheus.NewRegistry();
     var labels: Map<string, string> = Map.New();
     var buckets: List<float64> = List.New();
     buckets.Push(1.0);
     buckets.Push(2.0);
-    prom.HistogramObserve(registry, "latency", "Latency", labels, buckets, 1.0);
+    Prometheus.HistogramObserve(registry, "latency", "Latency", labels, buckets, 1.0);
     var changed: List<float64> = List.New();
     changed.Push(0.5);
-    prom.HistogramObserve(registry, "latency", "Latency", labels, changed, 0.1);
-    prom.GaugeSet(registry, "latency", "Latency", labels, 99.0);
-    prom.GaugeSet(registry, "latency_count", "Collision", labels, 99.0);
-    prom.GaugeSet(registry, "bad name", "Invalid", labels, 1.0);
+    Prometheus.HistogramObserve(registry, "latency", "Latency", labels, changed, 0.1);
+    Prometheus.GaugeSet(registry, "latency", "Latency", labels, 99.0);
+    Prometheus.GaugeSet(registry, "latency_count", "Collision", labels, 99.0);
+    Prometheus.GaugeSet(registry, "bad name", "Invalid", labels, 1.0);
     var bad: Map<string, string> = Map.New();
     bad.Set("le", "collision");
-    prom.HistogramObserve(registry, "bad_histogram", "Invalid", bad, buckets, 1.0);
-    var text = prom.Render(registry);
+    Prometheus.HistogramObserve(registry, "bad_histogram", "Invalid", bad, buckets, 1.0);
+    var text = Prometheus.Render(registry);
     Assert(text.Contains("latency_count 1\n"));
     Assert(!text.Contains("# TYPE latency_count"));
     Assert(!text.Contains("bad name"));
@@ -125,28 +125,28 @@ fn FamilyAndHistogramContracts() {
 
 @Test
 fn HelpEscapesControlLines() {
-    var registry = prom.NewRegistry();
-    prom.GaugeSet(registry, "health", "one\\two\nline", Map.New(), 1.0);
-    var text = prom.Render(registry);
+    var registry = Prometheus.NewRegistry();
+    Prometheus.GaugeSet(registry, "health", "one\\two\nline", Map.New(), 1.0);
+    var text = Prometheus.Render(registry);
     Assert(text.Contains("# HELP health one\\\\two\\nline\n"));
     Assert(!text.Contains("\nline\n"));
 }
 
 @Test
 fn RefusesConflictsAtomically() {
-    var registry = prom.NewRegistry();
+    var registry = Prometheus.NewRegistry();
     var labels: Map<string, string> = Map.New();
-    Assert(prom.GaugeSet(registry, "request_count", "Count", labels, 1.0));
+    Assert(Prometheus.GaugeSet(registry, "request_count", "Count", labels, 1.0));
     var buckets: List<float64> = List.New();
     buckets.Push(1.0);
-    Assert(!prom.HistogramObserve(registry, "request", "Requests", labels, buckets, 1.0));
-    Assert(!prom.GaugeSet(registry, "request_count", "Changed help", labels, 2.0));
-    Assert(!prom.CounterAdd(registry, "request_count", "Count", labels, 5.0));
-    Assert(!prom.CounterAdd(registry, "negative", "Negative", labels, -1.0));
-    Assert(!prom.GaugeSet(registry, "bad\nname", "Bad", labels, 1.0));
+    Assert(!Prometheus.HistogramObserve(registry, "request", "Requests", labels, buckets, 1.0));
+    Assert(!Prometheus.GaugeSet(registry, "request_count", "Changed help", labels, 2.0));
+    Assert(!Prometheus.CounterAdd(registry, "request_count", "Count", labels, 5.0));
+    Assert(!Prometheus.CounterAdd(registry, "negative", "Negative", labels, -1.0));
+    Assert(!Prometheus.GaugeSet(registry, "bad\nname", "Bad", labels, 1.0));
     labels.Set("__reserved", "x");
-    Assert(!prom.GaugeSet(registry, "reserved", "Reserved", labels, 1.0));
-    var text = prom.Render(registry);
+    Assert(!Prometheus.GaugeSet(registry, "reserved", "Reserved", labels, 1.0));
+    var text = Prometheus.Render(registry);
     Assert(text.Contains("request_count 1"));
     Assert(!text.Contains("Changed help"));
     Assert(!text.Contains("# TYPE request histogram"));
@@ -155,22 +155,22 @@ fn RefusesConflictsAtomically() {
 
 @Test
 fn RefusesInvalidBucketOrderAndFamilyChange() {
-    var registry = prom.NewRegistry();
+    var registry = Prometheus.NewRegistry();
     var labels: Map<string, string> = Map.New();
     var otherLabels: Map<string, string> = Map.New();
     otherLabels.Set("worker", "two");
     var invalid: List<float64> = List.New();
     invalid.Push(2.0);
     invalid.Push(1.0);
-    Assert(!prom.HistogramObserve(registry, "invalid", "Invalid", labels, invalid, 0.0));
+    Assert(!Prometheus.HistogramObserve(registry, "invalid", "Invalid", labels, invalid, 0.0));
     var buckets: List<float64> = List.New();
     buckets.Push(1.0);
     buckets.Push(2.0);
-    Assert(prom.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
+    Assert(Prometheus.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
     buckets.Push(3.0);
-    Assert(!prom.HistogramObserve(registry, "hist", "Hist", otherLabels, buckets, 0.5));
-    Assert(!prom.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
-    var text = prom.Render(registry);
+    Assert(!Prometheus.HistogramObserve(registry, "hist", "Hist", otherLabels, buckets, 0.5));
+    Assert(!Prometheus.HistogramObserve(registry, "hist", "Hist", labels, buckets, 0.5));
+    var text = Prometheus.Render(registry);
     Assert(text.Contains("hist_count 1"));
     Assert(!text.Contains("worker"));
     Assert(!text.Contains("invalid"));
@@ -178,92 +178,92 @@ fn RefusesInvalidBucketOrderAndFamilyChange() {
 
 @Test
 fn BoundedCardinalityAdmissionIsAtomicAndExistingSeriesCanUpdate() {
-    const opened=prom.NewBoundedRegistry(2,3,65536,65536); Assert(opened.Ok);
+    const opened=Prometheus.NewBoundedRegistry(2,3,65536,65536); Assert(opened.Ok);
     const r=opened.Value;
     const a:Map<string,string> = Map.New(); a.Set("worker","a");
     const b:Map<string,string> = Map.New(); b.Set("worker","b");
     const c:Map<string,string> = Map.New(); c.Set("worker","c");
-    Assert(prom.CounterInc(r,"events_total","Events",a));
-    Assert(prom.CounterInc(r,"events_total","Events",b));
-    Assert(prom.GaugeSet(r,"health","Health",Map.New(),1.0));
-    AssertEq(prom.FamilyCount(r),2); AssertEq(prom.SeriesCount(r),3);
-    const used=prom.MetadataBytes(r); const before=prom.Render(r);
-    Assert(!prom.CounterInc(r,"events_total","Events",c));
-    Assert(!prom.GaugeSet(r,"other","Other",Map.New(),1.0));
-    Assert(!prom.GaugeSet(r,"health","Changed",Map.New(),1.0));
-    AssertEq(prom.Render(r),before); AssertEq(prom.MetadataBytes(r),used);
-    Assert(prom.CounterAdd(r,"events_total","Events",a,4.0));
-    Assert(prom.GaugeSet(r,"health","Health",Map.New(),2.0));
-    AssertEq(prom.MetadataBytes(r),used); AssertEq(prom.SeriesCount(r),3);
-    Assert(prom.Render(r).Contains(r#"events_total{worker="a"} 5"#));
-    Assert(prom.Render(r).Contains("health 2"));
+    Assert(Prometheus.CounterInc(r,"events_total","Events",a));
+    Assert(Prometheus.CounterInc(r,"events_total","Events",b));
+    Assert(Prometheus.GaugeSet(r,"health","Health",Map.New(),1.0));
+    AssertEq(Prometheus.FamilyCount(r),2); AssertEq(Prometheus.SeriesCount(r),3);
+    const used=Prometheus.MetadataBytes(r); const before=Prometheus.Render(r);
+    Assert(!Prometheus.CounterInc(r,"events_total","Events",c));
+    Assert(!Prometheus.GaugeSet(r,"other","Other",Map.New(),1.0));
+    Assert(!Prometheus.GaugeSet(r,"health","Changed",Map.New(),1.0));
+    AssertEq(Prometheus.Render(r),before); AssertEq(Prometheus.MetadataBytes(r),used);
+    Assert(Prometheus.CounterAdd(r,"events_total","Events",a,4.0));
+    Assert(Prometheus.GaugeSet(r,"health","Health",Map.New(),2.0));
+    AssertEq(Prometheus.MetadataBytes(r),used); AssertEq(Prometheus.SeriesCount(r),3);
+    Assert(Prometheus.Render(r).Contains(r#"events_total{worker="a"} 5"#));
+    Assert(Prometheus.Render(r).Contains("health 2"));
 }
 
 @Test
 fn RetainedMetadataAndInputBoundsRejectWithoutMutation() {
     const label:Map<string,string> = Map.New(); label.Set("room","茶");
-    const reference=prom.NewRegistry(); Assert(prom.GaugeSet(reference,"metric","Help",label,1.0));
-    const weight=prom.MetadataBytes(reference) as int32; Assert(weight>0);
-    const exact=prom.NewBoundedRegistry(4,4,weight,65536); Assert(exact.Ok);
-    const r=exact.Value; Assert(prom.GaugeSet(r,"metric","Help",label,1.0)); AssertEq(prom.MetadataBytes(r),weight);
-    const below=prom.NewBoundedRegistry(4,4,weight-1,65536); Assert(below.Ok);
-    Assert(!prom.GaugeSet(below.Value,"metric","Help",label,1.0)); AssertEq(prom.SeriesCount(below.Value),0);
-    Assert(!prom.GaugeSet(r,"other","Other",Map.New(),1.0));
-    Assert(prom.GaugeSet(r,"metric","Help",label,2.0)); AssertEq(prom.MetadataBytes(r),weight);
-    const probe=prom.NewRegistry();
+    const reference=Prometheus.NewRegistry(); Assert(Prometheus.GaugeSet(reference,"metric","Help",label,1.0));
+    const weight=Prometheus.MetadataBytes(reference) as int32; Assert(weight>0);
+    const exact=Prometheus.NewBoundedRegistry(4,4,weight,65536); Assert(exact.Ok);
+    const r=exact.Value; Assert(Prometheus.GaugeSet(r,"metric","Help",label,1.0)); AssertEq(Prometheus.MetadataBytes(r),weight);
+    const below=Prometheus.NewBoundedRegistry(4,4,weight-1,65536); Assert(below.Ok);
+    Assert(!Prometheus.GaugeSet(below.Value,"metric","Help",label,1.0)); AssertEq(Prometheus.SeriesCount(below.Value),0);
+    Assert(!Prometheus.GaugeSet(r,"other","Other",Map.New(),1.0));
+    Assert(Prometheus.GaugeSet(r,"metric","Help",label,2.0)); AssertEq(Prometheus.MetadataBytes(r),weight);
+    const probe=Prometheus.NewRegistry();
     var large="x"; for i in 0..11 { large+=large; }
-    Assert(!prom.GaugeSet(probe,large,"Help",Map.New(),1.0));
-    Assert(!prom.GaugeSet(probe,"x",large,Map.New(),1.0));
+    Assert(!Prometheus.GaugeSet(probe,large,"Help",Map.New(),1.0));
+    Assert(!Prometheus.GaugeSet(probe,"x",large,Map.New(),1.0));
     const tooValue:Map<string,string> = Map.New(); tooValue.Set("label",large);
-    Assert(!prom.GaugeSet(probe,"x","Help",tooValue,1.0));
+    Assert(!Prometheus.GaugeSet(probe,"x","Help",tooValue,1.0));
     const tooMany:Map<string,string> = Map.New(); for i in 0..17 { tooMany.Set("l"+ToString(i),"v"); }
-    Assert(!prom.GaugeSet(probe,"x","Help",tooMany,1.0));
+    Assert(!Prometheus.GaugeSet(probe,"x","Help",tooMany,1.0));
     const buckets:List<float64> = List.New(); for i in 0..65 { buckets.Push(i as float64); }
-    Assert(!prom.HistogramObserve(probe,"x","Help",Map.New(),buckets,1.0));
-    AssertEq(prom.FamilyCount(probe),0); AssertEq(prom.SeriesCount(probe),0); AssertEq(prom.MetadataBytes(probe),0);
-    const invalid=prom.NewBoundedRegistry(0,1,1,1); Assert(!invalid.Ok); Assert(!prom.CounterInc(invalid.Value,"x","X",Map.New()));
-    Assert(!prom.RenderBounded(invalid.Value).Ok);
+    Assert(!Prometheus.HistogramObserve(probe,"x","Help",Map.New(),buckets,1.0));
+    AssertEq(Prometheus.FamilyCount(probe),0); AssertEq(Prometheus.SeriesCount(probe),0); AssertEq(Prometheus.MetadataBytes(probe),0);
+    const invalid=Prometheus.NewBoundedRegistry(0,1,1,1); Assert(!invalid.Ok); Assert(!Prometheus.CounterInc(invalid.Value,"x","X",Map.New()));
+    Assert(!Prometheus.RenderBounded(invalid.Value).Ok);
 }
 
 @Test
 fn OutputLimitExactAndScrapeNeverReturnsPartialMetrics() {
     const labels:Map<string,string> = Map.New(); labels.Set("room","茶");
-    const reference=prom.NewRegistry(); Assert(prom.GaugeSet(reference,"x","metric",labels,1.0));
-    const sample=prom.RenderBounded(reference); Assert(sample.Ok);
+    const reference=Prometheus.NewRegistry(); Assert(Prometheus.GaugeSet(reference,"x","metric",labels,1.0));
+    const sample=Prometheus.RenderBounded(reference); Assert(sample.Ok);
     const bytes=sample.Text.AsBytes().Len();
-    const exact=prom.NewBoundedRegistry(1,1,65536,bytes); Assert(exact.Ok);
-    Assert(prom.GaugeSet(exact.Value,"x","metric",labels,1.0));
-    const rendered=prom.RenderBounded(exact.Value); Assert(rendered.Ok); AssertEq(rendered.Text,sample.Text);
-    const small=prom.NewBoundedRegistry(1,1,65536,bytes-1); Assert(small.Ok);
-    Assert(prom.GaugeSet(small.Value,"x","metric",labels,1.0));
-    const rejected=prom.RenderBounded(small.Value); Assert(!rejected.Ok); AssertEq(rejected.Error,"scrape_output_limit"); AssertEq(rejected.Text,"");
-    AssertEq(prom.Render(small.Value),"");
-    const http=prom.HandleScrape("GET /metrics HTTP/1.1\r\n\r\n",small.Value);
+    const exact=Prometheus.NewBoundedRegistry(1,1,65536,bytes); Assert(exact.Ok);
+    Assert(Prometheus.GaugeSet(exact.Value,"x","metric",labels,1.0));
+    const rendered=Prometheus.RenderBounded(exact.Value); Assert(rendered.Ok); AssertEq(rendered.Text,sample.Text);
+    const small=Prometheus.NewBoundedRegistry(1,1,65536,bytes-1); Assert(small.Ok);
+    Assert(Prometheus.GaugeSet(small.Value,"x","metric",labels,1.0));
+    const rejected=Prometheus.RenderBounded(small.Value); Assert(!rejected.Ok); AssertEq(rejected.Error,"scrape_output_limit"); AssertEq(rejected.Text,"");
+    AssertEq(Prometheus.Render(small.Value),"");
+    const http=Prometheus.HandleScrape("GET /metrics HTTP/1.1\r\n\r\n",small.Value);
     Assert(http.StartsWith("HTTP/1.1 503 Service Unavailable\r\n")); Assert(!http.Contains("# HELP")); Assert(!http.Contains("# TYPE"));
-    const head=prom.HandleScrape("HEAD /metrics HTTP/1.1\r\n\r\n",small.Value);
+    const head=Prometheus.HandleScrape("HEAD /metrics HTTP/1.1\r\n\r\n",small.Value);
     Assert(head.StartsWith("HTTP/1.1 503 Service Unavailable\r\n") && head.EndsWith("\r\n\r\n"));
-    AssertEq(prom.SeriesCount(small.Value),1); Assert(prom.GaugeSet(small.Value,"x","metric",labels,2.0));
-    Assert(prom.HandleScrape("GET /metrics HTTP/9.0\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
-    Assert(prom.HandleScrape("GET  /metrics HTTP/1.1\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
+    AssertEq(Prometheus.SeriesCount(small.Value),1); Assert(Prometheus.GaugeSet(small.Value,"x","metric",labels,2.0));
+    Assert(Prometheus.HandleScrape("GET /metrics HTTP/9.0\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
+    Assert(Prometheus.HandleScrape("GET  /metrics HTTP/1.1\r\n\r\n",small.Value).StartsWith("HTTP/1.1 400"));
     var huge="x"; for i in 0..15 { huge+=huge; }
-    Assert(prom.HandleScrape(huge,small.Value).StartsWith("HTTP/1.1 400"));
-    const tiny=prom.NewBoundedRegistry(1,1,65536,32); const buckets:List<float64> = List.New(); buckets.Push(1.0);
-    Assert(prom.HistogramObserve(tiny.Value,"h","H",Map.New(),buckets,1.0));
-    Assert(!prom.RenderBounded(tiny.Value).Ok && prom.RenderBounded(tiny.Value).Text=="");
+    Assert(Prometheus.HandleScrape(huge,small.Value).StartsWith("HTTP/1.1 400"));
+    const tiny=Prometheus.NewBoundedRegistry(1,1,65536,32); const buckets:List<float64> = List.New(); buckets.Push(1.0);
+    Assert(Prometheus.HistogramObserve(tiny.Value,"h","H",Map.New(),buckets,1.0));
+    Assert(!Prometheus.RenderBounded(tiny.Value).Ok && Prometheus.RenderBounded(tiny.Value).Text=="");
 }
 
 @Test
 fn IndexedFamilySuffixAndStableOrdering() {
-    const r=prom.NewRegistry();
+    const r=Prometheus.NewRegistry();
     const buckets:List<float64> = List.New(); buckets.Push(1.0);
-    Assert(prom.HistogramObserve(r,"h","H",Map.New(),buckets,1.0));
-    const before=prom.MetadataBytes(r);
-    Assert(!prom.GaugeSet(r,"h_bucket","Conflict",Map.New(),1.0));
-    Assert(!prom.GaugeSet(r,"h_sum","Conflict",Map.New(),1.0));
-    Assert(!prom.GaugeSet(r,"h_count","Conflict",Map.New(),1.0));
-    AssertEq(prom.MetadataBytes(r),before); AssertEq(prom.SeriesCount(r),1);
-    for i in [7,1,8,0,5,3,4,2,6] { const l:Map<string,string> = Map.New(); l.Set("id",ToString(i)); Assert(prom.GaugeSet(r,"a","A",l,i as float64)); }
-    const a=prom.RenderBounded(r); const b=prom.RenderBounded(r); Assert(a.Ok && b.Ok); AssertEq(a.Text,b.Text);
+    Assert(Prometheus.HistogramObserve(r,"h","H",Map.New(),buckets,1.0));
+    const before=Prometheus.MetadataBytes(r);
+    Assert(!Prometheus.GaugeSet(r,"h_bucket","Conflict",Map.New(),1.0));
+    Assert(!Prometheus.GaugeSet(r,"h_sum","Conflict",Map.New(),1.0));
+    Assert(!Prometheus.GaugeSet(r,"h_count","Conflict",Map.New(),1.0));
+    AssertEq(Prometheus.MetadataBytes(r),before); AssertEq(Prometheus.SeriesCount(r),1);
+    for i in [7,1,8,0,5,3,4,2,6] { const l:Map<string,string> = Map.New(); l.Set("id",ToString(i)); Assert(Prometheus.GaugeSet(r,"a","A",l,i as float64)); }
+    const a=Prometheus.RenderBounded(r); const b=Prometheus.RenderBounded(r); Assert(a.Ok && b.Ok); AssertEq(a.Text,b.Text);
     var previous:int64=-1;
     for i in 0..9 { const pos=a.Text.IndexOf(r#"a{id=""#+ToString(i)+r#""}"#); Assert(pos>previous); previous=pos; }
 }

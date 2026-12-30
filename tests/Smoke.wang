@@ -1,0 +1,9 @@
+import "../src/Lib.wang" as Prometheus;
+
+fn main() {
+    const r = Prometheus.NewRegistry();
+    const l: Map<string, string> = Map.New();
+    l.Set("job", "demo");
+    Prometheus.CounterAdd(r, "jobs_total", "Jobs", l, 1.0);
+    Io.Println(Prometheus.Render(r));
+}

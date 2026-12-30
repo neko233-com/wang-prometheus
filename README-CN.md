@@ -36,3 +36,5 @@ FamilyCount、SeriesCount、MetadataBytes 查询接纳状态。后者是逻辑�
 推荐 RenderBounded 的 Ok/Error/Text，按行校验精确输出，超限返回空 Text 与 scrape_output_limit，绝无部分指标。兼容 Render 在拒绝时也返回空字符串，不代表成功。HandleScrape 拒绝输出时固定 503（HEAD 仅响应头），输入上限 16KiB，校验 HTTP/1.0 或 1.1 请求行，不是完整 HTTP 解析器/服务。Registry 改为仅操作的名义接口，旧直接 Items/原始对象构造不支持；静态检查调用者不能访问内表，不是任意反射/unsafe 沙箱。
 
 冻结 Wang 1.0.10 Mac arm64 精确编译器 SHA256 35f2e625b11b2976bb646ea1b2ea1d656bec898b7ce970b9dbd0c335d49573df：包/调用者严格所有权，受影响 VM/native 各 15/15，外部访问字段/修改限制/隐式类型/转换 4 个拒绝及 1 正常调用者。使用 WANG_GATE_COMPILER=wang python3 -B integration/CheckOpaqueRegistry.py 复验；无真实 Prometheus/外部服务/TLS/跨平台/吞吐量验收。
+
+Canonical source uses `Prometheus` code-visible dependency/import alias, exact `src/Lib.wang` entry and unchanged Git distribution identity. Actual CWANG=0 Mac strict retirement19f2689: ownership clean and 15/15 existing synthetic VM tests. No new live endpoint/native/platform/production claim.
